@@ -44,6 +44,16 @@ const samplerArgs = (body) =>
           <collectionProp name="Arguments.arguments"/>
         </elementProp>`;
 
+// Pause between two requests of the same virtual user (milliseconds). Without it every user sends requests as fast as it can.
+const thinkTimer = (ms) =>
+  ms > 0
+    ? `
+      <ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="Think time" enabled="true">
+        <stringProp name="ConstantTimer.delay">${ms}</stringProp>
+      </ConstantTimer>
+      <hashTree/>`
+    : '';
+
 const threadGroup = (a) => `
     <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="${x(a.name)}" enabled="true">
       <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
@@ -69,7 +79,7 @@ const threadGroup = (a) => `
         <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
       </HTTPSamplerProxy>
       <hashTree>${headerManager(a.headers)}
-      </hashTree>
+      </hashTree>${thinkTimer(a.think_time)}
     </hashTree>`;
 
 const jmx = `<?xml version="1.0" encoding="UTF-8"?>

@@ -6,7 +6,8 @@ const { CONFIG_FILE, SUMMARY_FILE, writeJson, setOutput } = require('./common');
 const MAX_APIS = Number(process.env.PERF_MAX_APIS || 20);
 const MAX_TOTAL_USERS = Number(process.env.PERF_MAX_TOTAL_USERS || 500); // all APIs run in parallel, so the load adds up
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
-const DEFAULTS = { users: 10, duration: 60, max_avg_response_time: 500, max_error_rate: 1 };
+const TESTS = ['jmeter', 'clinic', 'both'];
+const DEFAULTS = { users: 10, duration: 60, think_time: 200, max_avg_response_time: 500, max_error_rate: 1 };
 
 function fail(message) {
   console.error('Config error:', message);
@@ -52,6 +53,8 @@ try {
 
 const list = Array.isArray(parsed) ? parsed : parsed && parsed.apis;
 const appOverride = (!Array.isArray(parsed) && parsed && parsed.app) || {};
+const tests = String((!Array.isArray(parsed) && parsed && parsed.tests) || 'both').toLowerCase();
+if (!TESTS.includes(tests)) fail(`tests must be one of: ${TESTS.join(', ')} (found "${tests}").`);
 if (!Array.isArray(list) || list.length === 0) fail('At least 1 API is required.');
 if (list.length > MAX_APIS) fail(`At most ${MAX_APIS} APIs are allowed, found ${list.length}.`);
 
@@ -70,6 +73,9 @@ list.forEach((raw, i) => {
   if (!Number.isInteger(users) || users < 1 || users > 500) fail(`${n}: users must be between 1 and 500.`);
   if (!Number.isFinite(duration) || duration < 5 || duration > 600) fail(`${n}: duration must be between 5 and 600 seconds.`);
   if (!Number.isFinite(rampUp) || rampUp < 0 || rampUp > duration) fail(`${n}: ramp_up must be between 0 and duration.`);
+
+  const thinkTime = Number(a.think_time ?? DEFAULTS.think_time);
+  if (!Number.isInteger(thinkTime) || thinkTime < 0 || thinkTime > 60000) fail(`${n}: think_time must be a whole number of milliseconds between 0 and 60000.`);
 
   const name = `${method} ${a.path}`;
   if (seen.has(name)) fail(`${n}: "${name}" is listed more than once.`);
@@ -91,6 +97,7 @@ list.forEach((raw, i) => {
     users,
     duration,
     ramp_up: rampUp,
+    think_time: thinkTime,
     headers,
     body,
     max_avg_response_time: Number(a.max_avg_response_time ?? DEFAULTS.max_avg_response_time),
@@ -104,7 +111,9 @@ if (totalUsers > MAX_TOTAL_USERS) fail(`Total users is ${totalUsers}, the limit 
 const detected = detectApp();
 const app = { ...detected, ...appOverride, port: Number(process.env.PORT || 3000) };
 
-writeJson(CONFIG_FILE, { source: found.source, app, apis });
+writeJson(CONFIG_FILE, { source: found.source, tests, app, apis });
 setOutput('valid', 'true');
+setOutput('tests', tests);
 console.log(`Config OK (${found.source}): ${apis.map((a) => a.name).join(', ')}`);
+console.log(`Tests to run: ${tests}`);
 console.log(`App start command: ${app.start}`);

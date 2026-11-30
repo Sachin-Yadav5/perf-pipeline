@@ -1,5 +1,5 @@
 # This file is installed in every repository. It does not need any edits.
-# All logic lives in the central repository (__ORG__/perf-pipeline); updates there apply here automatically.
+# All logic lives in the central repository (__ACTION__); updates there apply here automatically.
 name: PR Performance Test
 
 on:
@@ -21,6 +21,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: __ORG__/perf-pipeline@v1
+      - uses: __ACTION__
         with:
           slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}

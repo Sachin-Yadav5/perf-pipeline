@@ -55,7 +55,7 @@ runs:
         java-version: 17
 
     - name: Install Clinic.js
-      if: steps.cfg.outputs.valid == 'true'
+      if: steps.cfg.outputs.valid == 'true' && steps.cfg.outputs.tests != 'jmeter'
       shell: bash
       run: npm install --no-audit --no-fund --prefix "$PERF_HOME"
 
@@ -89,7 +89,7 @@ runs:
       shell: bash
       run: node "$PERF_HOME/scripts/generate-jmx.js"
 
-    - name: Run app under Clinic.js and load test with JMeter
+    - name: Run the app and the load test
       if: steps.cfg.outputs.valid == 'true'
       continue-on-error: true
       shell: bash
@@ -102,7 +102,7 @@ runs:
 
     - name: Upload JMeter HTML report
       id: up_jmeter
-      if: always() && steps.cfg.outputs.skip != 'true'
+      if: always() && steps.cfg.outputs.skip != 'true' && steps.cfg.outputs.tests != 'clinic'
       uses: actions/upload-artifact@v4
       with:
         name: jmeter-html-report
@@ -113,7 +113,7 @@ runs:
 
     - name: Upload Clinic.js report
       id: up_clinic
-      if: always() && steps.cfg.outputs.skip != 'true'
+      if: always() && steps.cfg.outputs.skip != 'true' && steps.cfg.outputs.tests != 'jmeter'
       uses: actions/upload-artifact@v4
       with:
         name: clinic-cpu-report

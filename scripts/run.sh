@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts the app under Clinic.js, runs the JMeter load once the port is ready,
-# then stops Clinic with SIGINT so that it generates its profile report.
+# Starts the app (under Clinic.js unless the PR asked for JMeter only), runs the JMeter load once the port is ready,
+# then stops the app. Clinic is stopped with SIGINT so that it generates its profile report.
 # (Clinic's --on-port mode is broken on newer Node versions, so the port is polled here.)
 set -uo pipefail
 
@@ -13,18 +13,27 @@ LOAD_SCRIPT="${LOAD_SCRIPT:-$PERF_HOME/scripts/jmeter.sh}"
 READY_TIMEOUT="${READY_TIMEOUT:-60}"
 
 START_CMD=$(node -e "console.log(require('./$OUT/config.json').app.start)")
-echo "Starting under Clinic.js: $START_CMD (PORT=$PORT)"
+TESTS=$(node -e "console.log(require('./$OUT/config.json').tests || 'both')")
 
 rm -rf "$OUT/jmeter-report" "$OUT/results.jtl" "$OUT/clinic"
 mkdir -p "$OUT/clinic"
 
 # $START_CMD is intentionally unquoted so that "node server.js" splits into separate arguments
-"$PERF_HOME/node_modules/.bin/clinic" doctor --dest "$OUT/clinic" -- $START_CMD > "$OUT/app.log" 2>&1 &
-CLINIC_PID=$!
+if [ "$TESTS" = "jmeter" ]; then
+  echo "Starting the app (JMeter only): $START_CMD (PORT=$PORT)"
+  $START_CMD > "$OUT/app.log" 2>&1 &
+  CLINIC_PID=$!
+  STOP_SIGNAL=TERM
+else
+  echo "Starting under Clinic.js: $START_CMD (PORT=$PORT)"
+  "$PERF_HOME/node_modules/.bin/clinic" doctor --dest "$OUT/clinic" -- $START_CMD > "$OUT/app.log" 2>&1 &
+  CLINIC_PID=$!
+  STOP_SIGNAL=INT
+fi
 
 stop_clinic() {
   if kill -0 "$CLINIC_PID" 2>/dev/null; then
-    kill -INT "$CLINIC_PID" 2>/dev/null || true
+    kill -"$STOP_SIGNAL" "$CLINIC_PID" 2>/dev/null || true
   fi
   wait "$CLINIC_PID" 2>/dev/null || true
 }
@@ -50,7 +59,7 @@ LOAD_RC=$?
 
 stop_clinic
 trap - EXIT
-echo "Clinic report generation done"
+[ "$TESTS" = "jmeter" ] || echo "Clinic report generation done"
 tail -n 5 "$OUT/app.log" || true
 
 test -s "$OUT/results.jtl" || { echo "JMeter produced no results"; exit 1; }

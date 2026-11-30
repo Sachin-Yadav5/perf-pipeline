@@ -1,112 +1,170 @@
-// Reads the JMeter results.jtl (CSV), computes avg / p95 / error rate per API and compares them with the thresholds.
+// Reads the JMeter results.jtl (CSV) as a stream, computes avg / p95 / error rate per API and compares them with the thresholds.
+// Memory use does not depend on the number of requests: a stress-style test can produce millions of rows,
+// so rows are never kept; every API keeps only counters and a histogram of response times (1 ms buckets).
 const fs = require('fs');
 const path = require('path');
 const { OUT, CONFIG_FILE, SUMMARY_FILE, readJson, writeJson } = require('./common');
 const { readClinicMetrics } = require('./clinic-metrics');
 
-function parseCsv(text) {
-  const rows = [];
+const HIST_MAX = 120000; // ms; slower responses go to the last bucket for p95 (the real maximum is tracked separately)
+
+const round = (n, d = 1) => Math.round(n * 10 ** d) / 10 ** d;
+
+// Streaming CSV reader: calls onRow(columns) for every row, handles quoted fields, "" escapes and line breaks inside quotes.
+async function readRows(file, onRow) {
   let row = [];
   let cur = '';
   let q = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (q) {
-      if (c === '"' && text[i + 1] === '"') { cur += '"'; i++; }
-      else if (c === '"') q = false;
-      else cur += c;
-    } else if (c === '"') q = true;
-    else if (c === ',') { row.push(cur); cur = ''; }
-    else if (c === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
-    else if (c !== '\r') cur += c;
+  let pendingQuote = false; // a quote seen inside a quoted field: "" (escaped quote) or the end of the field
+  for await (const chunk of fs.createReadStream(file, { encoding: 'utf8', highWaterMark: 1 << 20 })) {
+    for (let i = 0; i < chunk.length; i++) {
+      const c = chunk[i];
+      if (pendingQuote) {
+        pendingQuote = false;
+        if (c === '"') { cur += '"'; continue; }
+        q = false; // the quote closed the field; handle c as a normal character
+      }
+      if (q) {
+        if (c === '"') pendingQuote = true;
+        else cur += c;
+      } else if (c === '"') q = true;
+      else if (c === ',') { row.push(cur); cur = ''; }
+      else if (c === '\n') { row.push(cur); onRow(row); row = []; cur = ''; }
+      else if (c !== '\r') cur += c;
+    }
   }
-  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
-  return rows;
+  if (cur !== '' || row.length) { row.push(cur); onRow(row); }
 }
 
-const percentile = (sorted, p) => sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
-const round = (n, d = 1) => Math.round(n * 10 ** d) / 10 ** d;
-
-const cfg = readJson(CONFIG_FILE);
-const jtl = path.join(OUT, 'results.jtl');
-
-if (!fs.existsSync(jtl) || fs.statSync(jtl).size === 0) {
-  writeJson(SUMMARY_FILE, {
-    status: 'run_error',
-    message: 'No load test results were produced. The app did not start or JMeter failed; check the workflow logs.',
-    apis: [],
-  });
-  console.error('No JTL results');
-  process.exit(0);
+function newStat() {
+  return { n: 0, sum: 0, errors: 0, max: 0, tMin: Infinity, tMax: -Infinity, hist: new Uint32Array(HIST_MAX + 1) };
 }
 
-const [header, ...data] = parseCsv(fs.readFileSync(jtl, 'utf8')).filter((r) => r.length > 1);
-const col = Object.fromEntries(header.map((h, i) => [h, i]));
-const byLabel = {};
-for (const r of data) {
-  const label = r[col.label];
-  (byLabel[label] ||= []).push({
-    ts: Number(r[col.timeStamp]),
-    elapsed: Number(r[col.elapsed]),
-    ok: r[col.success] === 'true',
-  });
+function percentile(stat, p) {
+  const rank = Math.max(1, Math.ceil(p * stat.n));
+  let seen = 0;
+  for (let ms = 0; ms <= HIST_MAX; ms++) {
+    seen += stat.hist[ms];
+    if (seen >= rank) return ms === HIST_MAX ? stat.max : ms;
+  }
+  return stat.max;
 }
-
-const apis = cfg.apis.map((a) => {
-  const s = byLabel[a.name] || [];
-  const reasons = [];
-  if (!s.length) {
-    return { name: a.name, users: a.users, samples: 0, passed: false, reasons: ['No requests were sent'], limits: limits(a) };
-  }
-  const el = s.map((x) => x.elapsed).sort((p, q) => p - q);
-  const avg = el.reduce((t, v) => t + v, 0) / el.length;
-  const errors = s.filter((x) => !x.ok).length;
-  const errorRate = (errors / s.length) * 100;
-  let tMin = Infinity;
-  let tMax = -Infinity;
-  for (const x of s) { // a spread (...) over hundreds of thousands of samples overflows the stack, so use a loop
-    if (x.ts < tMin) tMin = x.ts;
-    if (x.ts + x.elapsed > tMax) tMax = x.ts + x.elapsed;
-  }
-  const span = (tMax - tMin) / 1000;
-  if (avg > a.max_avg_response_time) reasons.push(`avg ${round(avg, 0)}ms > ${a.max_avg_response_time}ms`);
-  if (errorRate > a.max_error_rate) reasons.push(`errors ${round(errorRate, 2)}% > ${a.max_error_rate}%`);
-  return {
-    name: a.name,
-    users: a.users,
-    samples: s.length,
-    avg: round(avg, 0),
-    p95: percentile(el, 0.95),
-    max: el[el.length - 1],
-    errorRate: round(errorRate, 2),
-    rps: span > 0 ? round(s.length / span, 1) : null,
-    limits: limits(a),
-    passed: reasons.length === 0,
-    reasons,
-  };
-});
 
 function limits(a) {
   return { avg: a.max_avg_response_time, errorRate: a.max_error_rate };
 }
 
-// Overall JMeter totals (samples of the configured APIs only)
-const all = cfg.apis.flatMap((a) => byLabel[a.name] || []);
-const failed = all.filter((x) => !x.ok).length;
-const totals = {
-  requests: all.length,
-  avg: all.length ? round(all.reduce((t, x) => t + x.elapsed, 0) / all.length, 2) : 0,
-  failed,
-  errorRate: all.length ? round((failed / all.length) * 100, 2) : 0,
-};
+async function main() {
+  const cfg = readJson(CONFIG_FILE);
+  const jtl = path.join(OUT, 'results.jtl');
 
-const status = apis.every((a) => a.passed) ? 'passed' : 'failed';
+  if (!fs.existsSync(jtl) || fs.statSync(jtl).size === 0) {
+    writeJson(SUMMARY_FILE, {
+      status: 'run_error',
+      message: 'No load test results were produced. The app did not start or JMeter failed; check the workflow logs.',
+      apis: [],
+    });
+    console.error('No JTL results');
+    return;
+  }
 
-readClinicMetrics(path.join(OUT, 'clinic')).then((clinic) => {
-  writeJson(SUMMARY_FILE, { status, totals, clinic, apis });
+  const stats = new Map(cfg.apis.map((a) => [a.name, newStat()])); // only the configured APIs are counted
+  let col = null;
+  await readRows(jtl, (r) => {
+    if (r.length < 2) return;
+    if (!col) {
+      col = Object.fromEntries(r.map((h, i) => [h, i]));
+      return;
+    }
+    const s = stats.get(r[col.label]);
+    if (!s) return;
+    const ts = Number(r[col.timeStamp]);
+    const elapsed = Number(r[col.elapsed]);
+    if (!Number.isFinite(elapsed)) return;
+    s.n++;
+    s.sum += elapsed;
+    if (r[col.success] !== 'true') s.errors++;
+    if (elapsed > s.max) s.max = elapsed;
+    if (ts < s.tMin) s.tMin = ts;
+    if (ts + elapsed > s.tMax) s.tMax = ts + elapsed;
+    s.hist[elapsed > HIST_MAX ? HIST_MAX : Math.max(0, Math.round(elapsed))]++;
+  });
+
+  const apis = cfg.apis.map((a) => {
+    const s = stats.get(a.name);
+    if (!s.n) {
+      return { name: a.name, users: a.users, samples: 0, passed: false, reasons: ['No requests were sent'], limits: limits(a) };
+    }
+    const avg = s.sum / s.n;
+    const errorRate = (s.errors / s.n) * 100;
+    const span = (s.tMax - s.tMin) / 1000;
+    const reasons = [];
+    if (avg > a.max_avg_response_time) reasons.push(`avg ${round(avg, 0)}ms > ${a.max_avg_response_time}ms`);
+    if (errorRate > a.max_error_rate) reasons.push(`errors ${round(errorRate, 2)}% > ${a.max_error_rate}%`);
+    return {
+      name: a.name,
+      users: a.users,
+      samples: s.n,
+      avg: round(avg, 0),
+      p95: percentile(s, 0.95),
+      max: s.max,
+      errorRate: round(errorRate, 2),
+      rps: span > 0 ? round(s.n / span, 1) : null,
+      limits: limits(a),
+      passed: reasons.length === 0,
+      reasons,
+    };
+  });
+
+  // Overall JMeter totals (samples of the configured APIs only)
+  let requests = 0;
+  let sum = 0;
+  let failed = 0;
+  for (const s of stats.values()) {
+    requests += s.n;
+    sum += s.sum;
+    failed += s.errors;
+  }
+  const totals = {
+    requests,
+    avg: requests ? round(sum / requests, 2) : 0,
+    failed,
+    errorRate: requests ? round((failed / requests) * 100, 2) : 0,
+  };
+
+  const tests = cfg.tests || 'both';
+  const useJmeter = tests !== 'clinic'; // clinic only: the load only exercises the app, JMeter results are not judged
+  const useClinic = tests !== 'jmeter';
+
+  let status = apis.every((a) => a.passed) ? 'passed' : 'failed';
+  let message;
+  if (!useJmeter) {
+    status = 'passed';
+    message = 'Clinic.js only: response time and error limits were not checked.';
+  }
+
+  const clinic = useClinic ? await readClinicMetrics(path.join(OUT, 'clinic')) : null;
+  if (useClinic && !clinic && !useJmeter) {
+    status = 'run_error';
+    message = 'Clinic.js produced no profile. The app may have stopped during the test; check the workflow logs.';
+  }
+
+  writeJson(SUMMARY_FILE, {
+    status,
+    tests,
+    message,
+    totals: useJmeter ? totals : undefined,
+    clinic,
+    apis: useJmeter ? apis : [],
+  });
   console.log(`Analysis: ${status}`);
-  console.log(` Totals: ${totals.requests} req, avg ${totals.avg}ms, failed ${totals.failed}`);
+  if (useJmeter) console.log(` Totals: ${totals.requests} req, avg ${totals.avg}ms, failed ${totals.failed}`);
   if (clinic) console.log(` CPU avg/peak ${clinic.cpu.avg}/${clinic.cpu.peak}% | RSS avg/peak ${clinic.memory.avg}/${clinic.memory.peak} MB`);
-  else console.log(' Clinic metrics not found');
-  apis.forEach((a) => console.log(` ${a.passed ? 'PASS' : 'FAIL'} ${a.name} avg=${a.avg}ms p95=${a.p95}ms err=${a.errorRate}% ${a.reasons.join('; ')}`));
+  else if (useClinic) console.log(' Clinic metrics not found');
+  (useJmeter ? apis : []).forEach((a) => console.log(` ${a.passed ? 'PASS' : 'FAIL'} ${a.name} avg=${a.avg}ms p95=${a.p95}ms err=${a.errorRate}% ${a.reasons.join('; ')}`));
+}
+
+main().catch((e) => {
+  console.error('Analysis failed:', e.stack || e.message);
+  writeJson(SUMMARY_FILE, { status: 'run_error', message: `Could not analyze the results: ${e.message}`, apis: [] });
 });

@@ -15,7 +15,16 @@ If you do not need a performance test, leave this section as it is.
   users: 50
   ramp_up: 10
   duration: 60
+  think_time: 200
   max_avg_response_time: 300
   max_error_rate: 1
+```
+
+To run only JMeter or only Clinic.js, use the object form instead:
+
+```perf
+tests: jmeter        # jmeter, clinic or both (default: both)
+apis:
+  - path: /api/products
 ```
 -->

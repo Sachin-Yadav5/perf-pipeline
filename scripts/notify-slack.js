@@ -9,6 +9,8 @@ const label = { passed: 'PASSED', failed: 'FAILED', config_error: 'CONFIG ERROR'
 const clean = (t) => String(t || '').replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
 
 const L = [`🚀 *API Performance Test Results* ${icon} *${label}*`, `<${e.PR_URL}|${e.REPO}#${e.PR_NUMBER}> ${clean(e.PR_TITLE)} (@${e.PR_AUTHOR})`, ''];
+const testsLabel = { jmeter: 'JMeter', clinic: 'Clinic.js', both: 'JMeter + Clinic.js' }[s.tests];
+if (testsLabel) L.push(`Tests run: ${testsLabel}`, '');
 if (s.message) L.push(clean(s.message), '');
 
 if (s.totals) {

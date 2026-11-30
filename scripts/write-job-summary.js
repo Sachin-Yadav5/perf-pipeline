@@ -8,6 +8,8 @@ if (!s || !e.GITHUB_STEP_SUMMARY) process.exit(0);
 
 const icon = { passed: '✅', failed: '❌', config_error: '⚠️', run_error: '⚠️' }[s.status] || '⚠️';
 const md = [`## 🚀 API Performance Test Results ${icon} ${s.status.toUpperCase().replace('_', ' ')}`, ''];
+const testsLabel = { jmeter: 'JMeter', clinic: 'Clinic.js', both: 'JMeter + Clinic.js' }[s.tests];
+if (testsLabel) md.push(`Tests run: ${testsLabel}`, '');
 if (s.message) md.push(`> ${s.message}`, '');
 
 if (s.totals) {
